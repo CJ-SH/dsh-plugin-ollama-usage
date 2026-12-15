@@ -109,8 +109,6 @@ const services = {
       document.revision += 1
     },
   },
-  // The trust fence: the route asks it first and serves only when it answers `undefined`.
-  connection: { requestRejection: () => undefined },
   credentials: {
     async resolve() {
       return document.value.credentialMode === 'direct' ? { value: 'sk-x', source: 'file' } : undefined
@@ -136,9 +134,6 @@ const ctx = {
   },
   get credentials() {
     return services.credentials
-  },
-  get connection() {
-    return services.connection
   },
   webServer: {
     register(route) {
@@ -198,28 +193,26 @@ const parseBody = (body) => {
   }
 }
 
+/** The admitted caller the framework hands an authenticated route (`auth: 'required'`). */
+const ownerPeer = { principal: { kind: 'owner' } }
+
 /**
  * One request through the registered route.
  *
  * @param endpoint - the endpoint segment, or anything else to probe a 404.
  * @param payload - the JSON body object.
- * @param options - `method`, `headers`, `body` (raw override), `rejection` (what the
- *   composition's fence answers for this one call) and `handler` (a route other than the
- *   primary mount's).
+ * @param options - `method`, `headers`, `body` (raw override), `peer` (the caller the framework
+ *   hands the handler; defaults to the owner) and `handler` (a route other than the primary
+ *   mount's).
  * @returns status, headers, raw body and the parsed envelope.
  */
 async function callRaw(endpoint, payload, options = {}) {
-  const previous = services.connection.requestRejection
-  if (options.rejection !== undefined) services.connection.requestRejection = () => options.rejection
-  try {
-    const res = makeRes()
-    const url = options.url ?? `/ollama-usage/${endpoint}`
-    const body = 'body' in options ? options.body : payload
-    await (options.handler ?? seen.handler)(makeReq({ method: options.method, url, body, headers: options.headers }), res)
-    return { status: res.status, headers: res.headers, body: res.body, parsed: parseBody(res.body) }
-  } finally {
-    services.connection.requestRejection = previous
-  }
+  const res = makeRes()
+  const url = options.url ?? `/ollama-usage/${endpoint}`
+  const body = 'body' in options ? options.body : payload
+  const peer = 'peer' in options ? options.peer : ownerPeer
+  await (options.handler ?? seen.handler)(makeReq({ method: options.method, url, body, headers: options.headers }), res, peer)
+  return { status: res.status, headers: res.headers, body: res.body, parsed: parseBody(res.body) }
 }
 
 /** The envelope of one request: the shape every assertion below consumes. */
@@ -244,8 +237,9 @@ check('plugin name', name, 'dsh-plugin-ollama-usage')
 // Regression guard for the bug that kept the whole plugin inert: the capability-scoped
 // context proxy denies undeclared services, so a missing `inject` export means the plugin
 // mounts, registers nothing, and reports nothing.
-check('declares every required service', inject, ['settings', 'credentials', 'connection', 'webServer'])
-check('route registration', [seen.route?.kind, seen.route?.path], ['prefix', '/ollama-usage'])
+check('declares every required service', inject, ['settings', 'credentials', 'webServer'])
+check('route registration', [seen.route?.kind, seen.route?.path, seen.route?.auth], ['prefix', '/ollama-usage', 'required'])
+check('route handler receives the peer parameter', seen.handler?.length, 3)
 
 // --- Host half: the Config contract ------------------------------------------------------
 // Defaults resolve for a row with no `config:` at all (which is what a fresh install has: the
@@ -445,16 +439,18 @@ globalThis.fetch = realFetch
 const unknown = await call('nope/nope', {})
 check('unknown endpoint is a loud protocol error', [unknown.ok, unknown.error.code], [false, 'unknown-endpoint'])
 
-// --- Host half: the fence, the method, the media type, the body --------------------------
-const fenced401 = await callRaw('config/read', {}, { rejection: 401 })
-const fenced403 = await callRaw('config/read', {}, { rejection: 403 })
-const fence = services.connection.requestRejection
-delete services.connection.requestRejection
-const fenceless = await callRaw('config/read', {})
-services.connection.requestRejection = fence
-check('401 from the fence is answered verbatim', [fenced401.status, fenced401.body], [401, 'unauthorized'])
-check('403 from the fence is answered verbatim', [fenced403.status, fenced403.body], [403, 'forbidden'])
-check('a composition without the fence fails closed', [fenceless.status, fenceless.body], [503, 'trust fence unavailable'])
+// --- Host half: the peer gate, the method, the media type, the body ----------------------
+// Admission (`auth: 'required'`) runs in the framework before the handler; the handler's own
+// first check is the owner peer, so a caller that is not the owner — or carries no peer at all —
+// is refused without touching configuration or credentials.
+const owner = await callRaw('config/read', {}, { peer: ownerPeer })
+const guest = await callRaw('config/read', {}, { peer: { principal: { kind: 'guest' } } })
+const peerless = await callRaw('config/read', {}, { peer: undefined })
+check('the owner peer is served', [owner.status, owner.parsed.ok], [200, true])
+check('a non-owner peer is refused with 403',
+  [guest.status, guest.parsed.error?.code, guest.parsed.error?.message], [403, 'forbidden', 'owner access required'])
+check('a request without a peer is refused with 403',
+  [peerless.status, peerless.parsed.error?.code], [403, 'forbidden'])
 
 const wrongMethod = await callRaw('config/read', {}, { method: 'GET' })
 check('a non-POST method is refused with the method it allows', [wrongMethod.status, wrongMethod.headers.allow], [405, 'POST'])
@@ -483,6 +479,7 @@ check('host half imports exactly the schema factory', [...new Set([...hostSource
 // function` at `lib/index.js:586` on 0.2.0-rc.1: a row-level failure the loader isolates and only
 // reports in the boot log, so nothing else in this suite could have noticed.
 check('the removed settings.register call is gone', /settings\s*\.\s*register\s*\(/.test(hostCode), false)
+check('the removed trust-fence seam is gone', /connection\s*\.\s*request\s*Rejection/.test(hostCode), false)
 check('the removed installSection call is gone', /installSection/.test(hostCode), false)
 check('the registry write that remains is the route', /webServer\s*\.\s*register\s*\(/.test(hostCode), true)
 
@@ -499,7 +496,6 @@ const bareSettings = {
 const bareCtx = {
   settings: bareSettings,
   credentials: services.credentials,
-  connection: services.connection,
   webServer: {
     register(route) {
       bare.handler = route.handler
@@ -548,15 +544,15 @@ check('manifest declares the client bundle', packageJson.exports['./client'], '.
 check('manifest declares the loader patch', packageJson.dsh.bundle.patch, './cordis.patch.yml')
 check('manifest targets the web platform', packageJson.dsh.client.platform, 'web')
 
-// --- Manifest: the 0.2 gate, the peer, and the display metadata --------------------------
-// dsh 0.2 gates `@deepseek-ai/dsh` and every `@deepseek-ai/dsh-*` peer and **denies the row** when a
+// --- Manifest: the 0.3 gate, the peer, and the display metadata --------------------------
+// dsh gates `@deepseek-ai/dsh` and every `@deepseek-ai/dsh-*` peer and **denies the row** when a
 // declared range cannot be satisfied, while declaring nothing passes silently — which is how this
 // plugin kept loading on a runtime whose settings API it could not use.
-check('manifest: every gated peer is pinned to the 0.2 line',
+check('manifest: every gated peer is pinned to the 0.3 line',
   Object.entries(packageJson.peerDependencies)
     .filter(([peer]) => peer === '@deepseek-ai/dsh' || peer.startsWith('@deepseek-ai/dsh-'))
     .map(([, range]) => range),
-  ['^0.2.0-rc.1'])
+  ['^0.3.0-rc.2'])
 check('manifest: the schema factory is a declared peer', packageJson.peerDependencies['@deepseek-ai/schemastery'], '*')
 check('manifest: the peer link step is declared', packageJson.scripts['link-imports'], 'node tools/link-imports.mjs')
 check('manifest: display metadata ships with the plugin',
