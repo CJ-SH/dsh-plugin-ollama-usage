@@ -15,7 +15,7 @@
 
 ## 安装
 
-要求：带 `web` profile 的 dsh（实测 `0.2.0-rc.1`）、Node `^22.19.0 || >=24.0.0`，以及一个可用的 Ollama Cloud API key。
+要求：带 `web` profile 的 dsh（实测 `0.3.0-rc.2`）、Node `^22.19.0 || >=24.0.0`，以及一个可用的 Ollama Cloud API key。
 
 本包是 dsh bundle，安装即把 bundle 追加进 profile 并应用它的 patch 层。
 

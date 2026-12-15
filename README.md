@@ -16,7 +16,7 @@ a `baseURL` / credential-mode configuration.
 
 ## Installation
 
-Requirements: dsh with the `web` profile (tested with `0.2.0-rc.1`), Node `^22.19.0 || >=24.0.0`, and a working Ollama Cloud API key.
+Requirements: dsh with the `web` profile (tested with `0.3.0-rc.2`), Node `^22.19.0 || >=24.0.0`, and a working Ollama Cloud API key.
 
 This package is a dsh bundle: installing it appends the bundle to the profile and applies its patch layer.
 

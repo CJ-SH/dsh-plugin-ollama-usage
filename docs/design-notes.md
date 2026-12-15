@@ -18,7 +18,7 @@
 `[data-slot="conversation.input.dock"]{display:flex !important; flex-flow:row wrap; …}` 把座位锚点
 从内联 `display:contents` 改成换行行（`!important` 不可省），其余照旧。
 
-### 配置与设置契约（dsh 0.2 起）
+### 配置与设置契约（dsh 0.2 起，0.3.0-rc.2 下不变）
 
 0.2 删除了 `ctx.settings.register(ns, schema)` 与 `settings.yaml`。取而代之的契约是：
 
@@ -81,12 +81,15 @@
 用量格式」，Host 端按顶层键签名去重记一行日志。这一条正是 2026-10 事故的补丁：旧代码把那类情况
 一并归入静默 `none`，于是插件无声失效了一个月。
 
-### 路由与信任栅栏
+### 路由与准入契约
 
 patch 只插入自己的一行。Host 半在组合的 `webServer` 上注册**自己的路由**（`POST /ollama-usage/<endpoint>`），
-每个请求先问组合的 `connection.requestRejection`（`401`/`403` 逐字回写；缺这个 seam 时 `503` 拒绝服务）——
-与 shipped `dsh-host-open-in-app` 同一套形状。早期版本靠拓宽 shipped `connection` 行的 `inject` 让
-`connection.rpc.handle` 能注册通道；自有路由没有这个耦合：本插件的可用性不再依赖别的 bundle 的配置与层序。
+带 `auth: 'required'`：框架在进入 handler 前完成认证与来源检查（未通过直接 `401`/`403`/`503`，不进 handler），
+再把准入的 `peer` 交给 handler——与 shipped `dsh-host-open-in-app` 同一套形状（dsh 0.3.0-rc.2 起；
+旧版 `connection.requestRejection` 已随 0.3.0-rc.2 删除）。handler 的第一个业务判断是 owner 校验：
+`peer?.principal?.kind !== 'owner'` 时回 `403 forbidden`，非 owner 的调用拿不到配置、凭据与用量。
+早期版本靠拓宽 shipped `connection` 行的 `inject` 让 `connection.rpc.handle` 能注册通道；
+自有路由没有这个耦合：本插件的可用性不再依赖别的 bundle 的配置与层序。
 
 ## 操作与排障
 
@@ -160,8 +163,8 @@ dsh plugin --profile web remove dsh-plugin-ollama-usage
 非法值会让这一步直接失败，而不是被静默改写）。
 
 **卡片一直停在「读取中…」。** 说明请求没有拿到答复信封：看 dsh 启动日志里有没有
-`[ollama-usage] route unavailable`（路由被别的行占用）或 `trust fence unavailable`（组合里没有
-`connection.requestRejection`）。
+`[ollama-usage] route unavailable`（路由被别的行占用）；若响应是 `403 forbidden`
+（`owner access required`），说明调用方不是 owner 身份（`peer.principal.kind !== 'owner'`）。
 
 ## 内部结构
 
@@ -171,8 +174,8 @@ lib/client.js   Client 半：三处 UI（module-loader bundle 形式，仅依赖
 locale/{zh,en}.json  插件卡片/清单的显示文案（{"meta":{"title","description"}}）
 icon.svg       清单里的图标（`package.json` 顶层 `icon`）
 tools/link-imports.mjs  `link:` 安装时把 schemastery 链进包内（见安装一节）
-test/host.test.mjs    自检：Config 契约、写路径、栅栏/方法/媒体类型/请求体、信封、凭据边界、
-                      空态与 unrecognised 上报（82 条断言）
+test/host.test.mjs    自检：Config 契约、写路径、owner 准入/方法/媒体类型/请求体、信封、凭据边界、
+                      空态与 unrecognised 上报（84 条断言）
 test/client.test.mjs  自检：席位、样式生命周期、"无测量"、面板锚点、无死类名、跨半边契约（41 条断言）
 test/card.test.mjs    自检：设置卡片，含 unrecognised 状态文案（11 条断言）
 test/hero.test.mjs    自检：hero 行（6 条断言）
@@ -185,21 +188,22 @@ cordis.patch.yml  安装时合入 profile 的 loader 行（不覆盖任何别的
 ## 开发与验证
 
 ```bash
-npm test        # 四个 harness，共 140 条断言，无需测试框架
+npm test        # 四个 harness，共 142 条断言，无需测试框架
 ```
 
 - **host.test.mjs**：用假 cordis ctx 挂载 Host 半并断言行为 —— **Config 契约**（默认值、
   序列化、`volatileForm` / `isVolatilePath` 两条规则的本地复刻、以及"必须是真 schemastery"
   而非手搓形状）、**写路径**（`settings.update` 的 ns 等于 row id、revision 冲突、
-  非法 patch 不落盘）、**栅栏最先**（401/403 逐字回写、缺 seam 时 503 fail-closed）与方法/媒体类型/
-  请求体校验（405/415/400）、`config/read` 信封与端点推导（含脏值归一化与
+  非法 patch 不落盘）、**owner 准入最先**（路由注册带 `auth: 'required'`、owner 放行、
+  非 owner 与缺 peer 均 403）与方法/媒体类型/请求体校验（405/415/400）、`config/read` 信封与端点推导（含脏值归一化与
   "describe 失败时回落到 row 层"）、**凭据写入边界**（凭据模式零写入、密钥模式只写
   `OLLAMA_USAGE_API_KEY`）、空态（无凭据服务 / 未配置 / 404 / 非 2xx）、错误信息不含密钥，
   以及**反假绿核心**：`/api/balance` 的 legacy 与 credit 两个分支各解出预期百分比与重置时间，
   而**旧 `limits` 形状、新 `/api/usage` 桶形状、200 非 JSON 三种都必须是 `unrecognised`**
   （旧的静默 `none` 正是这次事故藏身之处），日志只带顶层键名不带值、同形状重复只记一行日志，以及 R7 的拒绝路径（allowance=0、百分比越界）同样落到 `unrecognised`。
-  另有两类**反假绿**守卫：源码（去注释后）里不得再出现 `settings.register` / `installSection`，
-  且清单的 peer 区间必须真的匹配运行时——0.2 会**拒绝**区间不满足的 row，而"不声明"则静默放行。
+  另有两类**反假绿**守卫：源码（去注释后）里不得再出现 `settings.register` / `installSection` /
+  `connection.requestRejection`，且清单的 peer 区间必须真的匹配运行时——dsh 会**拒绝**区间不满足的
+  row，而"不声明"则静默放行。
 - **client.test.mjs**：通过假 `window.__ModuleLoader__` 加载真实 bundle 并挂载到假 ctx —— 断言
   三个席位（**槽名与 id/key 分离**，这正是原型期踩过的坑）、order、样式标签的注入与回收、
   以及**跨半边契约**（客户端调用的每个 endpoint 在 Host 都有对应分支，路由前缀与命名空间两边一致）；

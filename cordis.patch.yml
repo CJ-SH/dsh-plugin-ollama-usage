@@ -9,8 +9,9 @@
 # (`ns` = this row id). Configure it from the Plugins page or the plugin's own card.
 #
 # No other bundle's row is touched. The Host half registers its own route on the composition's
-# `webServer` (`POST /ollama-usage/<endpoint>`) and asks `connection` for the trust fence per
-# request (`requestRejection`), so no shipped `inject` list has to be widened or restated.
+# `webServer` (`POST /ollama-usage/<endpoint>`) with `auth: 'required'` — the framework admits
+# the request before the handler and hands it the `peer`, whose principal must be `owner` — so
+# no shipped `inject` list has to be widened or restated.
 - insert:
     - id: ollama-usage
       name: 'dsh-plugin-ollama-usage'
